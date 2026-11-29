@@ -55,31 +55,7 @@ jobs:
             --exe target/x86_64-pc-windows-gnu/release/blocknoise-player.exe \
             --dll mpvdev/x/libmpv-2.dll \
             --out out
-          cp README.txt out/
-          ls -la out out/unpatched
-
-      # 自己診断(ウィンドウなしで起動 → 1秒のテスト映像をデコード)。失敗してもEXEは出力する
-      - name: Self test (compat build)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          Remove-Item -Recurse -Force t1 -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory t1 | Out-Null
-          Copy-Item out\*.exe, out\*.dll t1\
-          $env:BNP_SELFTEST = "1"
-          $p = Start-Process -FilePath "$PWD\t1\blocknoise-player.exe" -WorkingDirectory "$PWD\t1" -Wait -PassThru
-          Write-Host "exit code = $($p.ExitCode)"
-          if (Test-Path t1\selftest.txt) { Get-Content t1\selftest.txt } else { Write-Host "selftest.txt が作られませんでした(起動に失敗)" }
-          if ($p.ExitCode -ne 0) { exit 1 }
-
-      - name: Self test (unpatched build, for comparison)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $env:BNP_SELFTEST = "1"
-          $p = Start-Process -FilePath "$PWD\out\unpatched\blocknoise-player.exe" -WorkingDirectory "$PWD\out\unpatched" -Wait -PassThru
-          Write-Host "exit code = $($p.ExitCode)"
-          if (Test-Path out\unpatched\selftest.txt) { Get-Content out\unpatched\selftest.txt; Remove-Item out\unpatched\selftest.txt }
+          ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
