@@ -299,9 +299,8 @@ def main():
     a = ap.parse_args()
 
     out = os.path.abspath(a.out)
-    plain = os.path.join(out, "unpatched")
     work = os.path.join(out, "_work")
-    os.makedirs(plain, exist_ok=True)
+    os.makedirs(out, exist_ok=True)
     os.makedirs(work, exist_ok=True)
 
     show_imports("exe (元)", a.exe)
@@ -310,12 +309,7 @@ def main():
     # 1) vulkan-1.dll 代替
     make_vulkan_stub(a.dll, out, work)
 
-    # 2) 無加工版(予備)
-    shutil.copy(a.exe, os.path.join(plain, "blocknoise-player.exe"))
-    shutil.copy(a.dll, os.path.join(plain, "libmpv-2.dll"))
-    shutil.copy(os.path.join(out, "vulkan-1.dll"), os.path.join(plain, "vulkan-1.dll"))
-
-    # 3) シム作成
+    # 2) シム作成
     entries, seen = [], set()
     for path in (a.exe, a.dll):
         pe = pefile.PE(path, fast_load=False)
@@ -330,17 +324,24 @@ def main():
     print("シムが中継する関数: %d" % len(entries))
     make_shim(entries, out, work)
 
-    # 4) 書き換え
+    # 3) 書き換え
     patch(a.exe, os.path.join(out, "blocknoise-player.exe"))
     patch(a.dll, os.path.join(out, "libmpv-2.dll"))
 
-    # 5) 検証
+    # 4) 検証
     verify(os.path.join(out, SHIM),
            [os.path.join(out, "blocknoise-player.exe"), os.path.join(out, "libmpv-2.dll")])
     show_imports("exe (書き換え後)", os.path.join(out, "blocknoise-player.exe"))
     show_imports("libmpv-2.dll (書き換え後)", os.path.join(out, "libmpv-2.dll"))
 
     shutil.rmtree(work, ignore_errors=True)
+
+    # 配布は次の4ファイルのみ
+    want = {"blocknoise-player.exe", "libmpv-2.dll", SHIM, "vulkan-1.dll"}
+    have = set(os.listdir(out))
+    if have != want:
+        sys.exit("出力ファイルが想定と違います: %s" % sorted(have ^ want))
+    print("出力: " + ", ".join(sorted(have)))
 
 
 if __name__ == "__main__":
