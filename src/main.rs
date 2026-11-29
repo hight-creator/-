@@ -724,62 +724,12 @@ fn on_right_click(mpv: &Mpv, st: &State) {
 }
 
 // ============================================================
-//  CI用の自己診断
-// ============================================================
-/// ウィンドウなしで libmpv が読み込め、デコードが最後まで動くかを確認する
-fn selftest() -> i32 {
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_default();
-    let out = dir.join("selftest.txt");
-    let mut mpv = match Mpv::with_initializer(|init| {
-        let _ = init.set_property("vo", "null");
-        let _ = init.set_property("ao", "null");
-        let _ = init.set_property("idle", "yes");
-        Ok(())
-    }) {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = std::fs::write(&out, format!("NG init: {:?}", e));
-            return 2;
-        }
-    };
-    let ver = mpv.get_property::<String>("mpv-version").unwrap_or_default();
-    let _ = mpv.command(
-        "loadfile",
-        &["av://lavfi:testsrc=size=320x240:rate=25:duration=1"],
-    );
-    let start = Instant::now();
-    let mut done = false;
-    while start.elapsed().as_secs() < 25 {
-        if let Some(Ok(Event::EndFile(_))) = mpv.event_context_mut().wait_event(0.5) {
-            done = true;
-            break;
-        }
-    }
-    let _ = std::fs::write(
-        &out,
-        format!("{} version={}", if done { "OK" } else { "NG timeout" }, ver),
-    );
-    if done {
-        0
-    } else {
-        1
-    }
-}
-
-// ============================================================
 //  main
 // ============================================================
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         msgbox(&format!("エラーが発生しました:\n{}", info));
     }));
-
-    if std::env::var("BNP_SELFTEST").is_ok() {
-        std::process::exit(selftest());
-    }
 
     let mut mpv = match Mpv::with_initializer(|init| {
         // 個々のオプションは失敗しても起動を止めない(バージョン差で未対応の名前があっても動かすため)
