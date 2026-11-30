@@ -39,7 +39,7 @@ jobs:
             --disable-everything --disable-autodetect --disable-network \
             --disable-programs --disable-doc --disable-debug \
             --disable-avdevice --disable-postproc \
-            --enable-small --enable-lto \
+            --enable-small \
             --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil \
             --enable-swscale --enable-swresample \
             --enable-decoder=$DEC --enable-parser=$PAR \
