@@ -25,9 +25,9 @@
 
 /* ------------------------------------------------------------------ 共通 */
 #define AR_RATE 44100
-#define HDR_N 8
+#define HDR_N 12
 #define HDR_BYTES 8192
-#define VQN 64
+#define VQN 40
 #define VQ_SOFT 12
 
 typedef struct { AVFrame *f; double pts; } VF;
@@ -79,7 +79,6 @@ static HWAVEOUT hwo = NULL;
 static WAVEHDR whdr[HDR_N];
 static unsigned char wbuf[HDR_N][HDR_BYTES];
 static int wused[HDR_N];
-static int wcur = -1, wfill = 0;
 static int a_dev_ok = 0;
 
 /* ウィンドウ / UI */
@@ -166,15 +165,79 @@ static int wave_open(void)
         memset(&whdr[i], 0, sizeof(WAVEHDR));
         wused[i] = 0;
     }
-    wcur = -1;
-    wfill = 0;
     return 1;
+}
+
+/* デコード済みPCMを貯めるFIFO(waveOutのヘッダが空くのを待ってデコードを止めないため) */
+#define FIFO_BYTES (1 << 19)
+static unsigned char fifo[FIFO_BYTES];
+static int fifo_head = 0, fifo_cnt = 0;
+static CRITICAL_SECTION fcs, wcs;
+
+static int fifo_count(void)
+{
+    int n;
+    EnterCriticalSection(&fcs);
+    n = fifo_cnt;
+    LeaveCriticalSection(&fcs);
+    return n;
+}
+
+static void fifo_clear(void)
+{
+    EnterCriticalSection(&fcs);
+    fifo_head = 0;
+    fifo_cnt = 0;
+    LeaveCriticalSection(&fcs);
+}
+
+/* waveOutへ流す(メインスレッドから定期的に呼ぶ。待たない) */
+static void wave_pump(void)
+{
+    int i;
+    if (!hwo) return;
+    EnterCriticalSection(&wcs);
+    for (;;) {
+        int n, slot = -1, k;
+        EnterCriticalSection(&fcs);
+        n = fifo_cnt;
+        LeaveCriticalSection(&fcs);
+        if (n <= 0) break;
+        if (n < HDR_BYTES && !eof_flag) break;
+        for (i = 0; i < HDR_N; i++) {
+            if (!wused[i]) { slot = i; break; }
+            if (whdr[i].dwFlags & WHDR_DONE) {
+                waveOutUnprepareHeader(hwo, &whdr[i], sizeof(WAVEHDR));
+                wused[i] = 0;
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) break;
+        if (n > HDR_BYTES) n = HDR_BYTES;
+        n &= ~3;
+        if (n <= 0) break;
+        EnterCriticalSection(&fcs);
+        for (k = 0; k < n; k++)
+            wbuf[slot][k] = fifo[(fifo_head + k) % FIFO_BYTES];
+        fifo_head = (fifo_head + n) % FIFO_BYTES;
+        fifo_cnt -= n;
+        LeaveCriticalSection(&fcs);
+        memset(&whdr[slot], 0, sizeof(WAVEHDR));
+        whdr[slot].lpData = (LPSTR)wbuf[slot];
+        whdr[slot].dwBufferLength = n;
+        waveOutPrepareHeader(hwo, &whdr[slot], sizeof(WAVEHDR));
+        waveOutWrite(hwo, &whdr[slot], sizeof(WAVEHDR));
+        wused[slot] = 1;
+    }
+    LeaveCriticalSection(&wcs);
 }
 
 static void wave_reset(void)
 {
     int i;
     if (!hwo) return;
+    EnterCriticalSection(&wcs);
     waveOutReset(hwo);
     for (i = 0; i < HDR_N; i++) {
         if (wused[i]) {
@@ -182,15 +245,16 @@ static void wave_reset(void)
             wused[i] = 0;
         }
     }
-    wcur = -1;
-    wfill = 0;
+    fifo_clear();
     if (paused) waveOutPause(hwo); else waveOutRestart(hwo);
+    LeaveCriticalSection(&wcs);
 }
 
 static void wave_close(void)
 {
     int i;
     if (!hwo) return;
+    EnterCriticalSection(&wcs);
     waveOutReset(hwo);
     for (i = 0; i < HDR_N; i++)
         if (wused[i]) {
@@ -199,55 +263,28 @@ static void wave_close(void)
         }
     waveOutClose(hwo);
     hwo = NULL;
+    fifo_clear();
+    LeaveCriticalSection(&wcs);
 }
 
-/* 空いているヘッダ番号を返す(待つ)。中断時は -1 */
-static int wave_get_free(void)
-{
-    int i;
-    for (;;) {
-        for (i = 0; i < HDR_N; i++) {
-            if (!wused[i]) return i;
-            if (whdr[i].dwFlags & WHDR_DONE) {
-                waveOutUnprepareHeader(hwo, &whdr[i], sizeof(WAVEHDR));
-                wused[i] = 0;
-                return i;
-            }
-        }
-        if (quit_flag || req_seq != done_seq) return -1;
-        Sleep(3);
-    }
-}
-
-static void wave_submit(void)
-{
-    if (wcur < 0 || wfill == 0) return;
-    memset(&whdr[wcur], 0, sizeof(WAVEHDR));
-    whdr[wcur].lpData = (LPSTR)wbuf[wcur];
-    whdr[wcur].dwBufferLength = wfill;
-    waveOutPrepareHeader(hwo, &whdr[wcur], sizeof(WAVEHDR));
-    waveOutWrite(hwo, &whdr[wcur], sizeof(WAVEHDR));
-    wused[wcur] = 1;
-    wcur = -1;
-    wfill = 0;
-}
-
+/* デコード済みPCMをFIFOへ(FIFOが満杯のときだけ待つ) */
 static void wave_push(const unsigned char *data, int bytes)
 {
     while (bytes > 0) {
-        int n;
-        if (wcur < 0) {
-            wcur = wave_get_free();
-            if (wcur < 0) return;
-            wfill = 0;
-        }
-        n = HDR_BYTES - wfill;
+        int n, k;
+        EnterCriticalSection(&fcs);
+        n = FIFO_BYTES - fifo_cnt;
         if (n > bytes) n = bytes;
-        memcpy(wbuf[wcur] + wfill, data, n);
-        wfill += n;
+        for (k = 0; k < n; k++)
+            fifo[(fifo_head + fifo_cnt + k) % FIFO_BYTES] = data[k];
+        fifo_cnt += n;
+        LeaveCriticalSection(&fcs);
         data += n;
         bytes -= n;
-        if (wfill >= HDR_BYTES) wave_submit();
+        if (bytes > 0) {
+            if (quit_flag || req_seq != done_seq) return;
+            Sleep(4);
+        }
     }
 }
 
@@ -453,6 +490,8 @@ static void vq_push(AVFrame *f, double pts)
         n = vq_cnt;
         LeaveCriticalSection(&vcs);
         if (n < VQ_SOFT || quit_flag || req_seq != done_seq) break;
+        /* 音声のたくわえが少ないときは待たず、音声パケットを読みに行く */
+        if (a_in_use && (!a_first_set || fifo_count() < AR_RATE * 2)) break;
         if (!paused && GetTickCount() - t0 > 100) break;
         Sleep(3);
     }
@@ -624,7 +663,6 @@ static DWORD WINAPI decode_thread(LPVOID p)
                 }
                 av_frame_free(&vf);
             }
-            if (wcur >= 0) wave_submit();
             eof_flag = 1;
             continue;
         }
@@ -1241,6 +1279,7 @@ static void tick(void)
     AVFrame *taken = NULL;
     static int last_sec = -1;
 
+    wave_pump();
     if (!media_open) {
         if (dirty) render();
         return;
@@ -1377,6 +1416,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
 
     QueryPerformanceFrequency(&qpf);
     InitializeCriticalSection(&vcs);
+    InitializeCriticalSection(&fcs);
+    InitializeCriticalSection(&wcs);
     av_log_set_level(AV_LOG_QUIET);
     for (i = 0; i < 100; i++) speeds[i] = i + 1;
     for (i = 0; i < 9; i++) speeds[100 + i] = 200 + i * 100;
