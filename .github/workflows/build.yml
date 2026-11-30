@@ -32,7 +32,7 @@ jobs:
             --disable-everything --disable-autodetect --disable-network \
             --disable-programs --disable-doc --disable-debug \
             --disable-avdevice --disable-postproc \
-            --enable-small --enable-w32threads \
+            --enable-gpl --enable-small --enable-w32threads \
             --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil \
             --enable-swscale --enable-swresample \
             --enable-decoder=h264,hevc,aac,mp3float,vp9 \
