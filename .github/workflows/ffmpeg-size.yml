@@ -50,6 +50,11 @@ jobs:
       - name: Build
         working-directory: ffmpeg-src
         run: |
+          # FFmpeg 7.1 の不具合回避: H.264のみの構成だと aom_film_grain.o が含まれずリンクエラーになる
+          if [ "${{ matrix.variant }}" = "min" ]; then
+            sed -i 's/^\(OBJS-\$(CONFIG_H264_SEI) *+= h264_sei.o h2645_sei.o\)/\1 aom_film_grain.o/' libavcodec/Makefile
+            grep -n "CONFIG_H264_SEI" libavcodec/Makefile
+          fi
           make -j$(nproc)
           make install
 
