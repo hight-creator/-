@@ -1,63 +1,94 @@
-name: build
+name: ffmpeg-size
 on:
   push:
   workflow_dispatch:
 
+# 最小構成のFFmpegをWindows向け(静的)にビルドし、実際にリンクした試験exeのサイズを測る。
+# 目的: 「3MB程度で収まるか」を、プレイヤーを書く前に確かめる
 jobs:
-  windows:
-    runs-on: windows-latest
+  size:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [min, plus]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check uploaded files
-        shell: bash
+      - name: Install tools
         run: |
-          ls -la
-          for f in Cargo.toml README.txt make_compat.py src/main.rs; do
-            if [ ! -f "$f" ]; then
-              echo "::error::$f がリポジトリにありません。zipの中身を全部アップロードし直してください(make_compat.py はルート直下)"
-              exit 1
-            fi
-          done
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 nasm yasm make binutils-mingw-w64-x86-64
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
+      - name: Get FFmpeg
+        run: git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
 
-      - name: Download libmpv (dev package)
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Configure
+        working-directory: ffmpeg-src
         run: |
-          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern 'mpv-dev-x86_64-2*' --dir mpvdev
-          7z x mpvdev/*.7z -ompvdev/x -y
-          ls -la mpvdev/x
+          DEC="h264,aac"
+          PAR="h264,aac"
+          if [ "${{ matrix.variant }}" = "plus" ]; then
+            DEC="h264,hevc,aac,mp3float,vp9"
+            PAR="h264,hevc,aac,mpegaudio,vp9"
+          fi
+          ./configure \
+            --prefix="$PWD/../ffinst" \
+            --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
+            --enable-static --disable-shared \
+            --disable-everything --disable-autodetect --disable-network \
+            --disable-programs --disable-doc --disable-debug \
+            --disable-avdevice --disable-postproc \
+            --enable-small --enable-lto \
+            --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil \
+            --enable-swscale --enable-swresample \
+            --enable-decoder=$DEC --enable-parser=$PAR \
+            --enable-demuxer=mov --enable-protocol=file \
+            --enable-filter=buffer,buffersink,abuffer,abuffersink,scale,format,aformat,null,anull,transpose,hflip,vflip,volume,atempo,alimiter,aresample,deblock,vaguedenoiser,atadenoise
+          tail -5 ffbuild/config.log || true
 
       - name: Build
-        shell: bash
+        working-directory: ffmpeg-src
         run: |
-          export RUSTFLAGS="-L native=$(pwd -W)/mpvdev/x"
-          cargo build --release --target x86_64-pc-windows-gnu
+          make -j$(nproc)
+          make install
 
-      # 古いWindows 10 / GPUドライバ無しのPCでも起動できるようにする後処理
-      #  - vulkan-1.dll の代替DLLを作る
-      #  - 古いWindowsに無いAPIを肩代わりする bnps.dll を作り、exeとlibmpvをそれに向ける
-      - name: Make compatible package
-        shell: bash
-        env:
-          PYTHONUTF8: "1"
-          PYTHONIOENCODING: utf-8
+      - name: Link test exe and measure
         run: |
-          which gcc && gcc --version | head -1
-          python -m pip install pefile
-          mkdir out
-          python make_compat.py \
-            --exe target/x86_64-pc-windows-gnu/release/blocknoise-player.exe \
-            --dll mpvdev/x/libmpv-2.dll \
-            --out out
-          ls -la out
+          cat > t.c <<'C'
+          #include <libavcodec/avcodec.h>
+          #include <libavformat/avformat.h>
+          #include <libavfilter/avfilter.h>
+          #include <libswscale/swscale.h>
+          #include <libswresample/swresample.h>
+          int main(int argc, char** argv) {
+            AVFormatContext* f = NULL;
+            avformat_open_input(&f, argc > 1 ? argv[1] : "x.mp4", NULL, NULL);
+            const AVCodec* c = avcodec_find_decoder(AV_CODEC_ID_H264);
+            const AVCodec* a = avcodec_find_decoder(AV_CODEC_ID_AAC);
+            AVCodecContext* x = avcodec_alloc_context3(c);
+            AVCodecContext* y = avcodec_alloc_context3(a);
+            struct SwsContext* s = sws_getContext(64,64,AV_PIX_FMT_YUV420P,64,64,AV_PIX_FMT_BGRA,SWS_BILINEAR,0,0,0);
+            SwrContext* r = swr_alloc();
+            AVFilterGraph* g = avfilter_graph_alloc();
+            avfilter_graph_parse_ptr(g, "deblock,vaguedenoiser,atadenoise", 0, 0, 0);
+            return (int)(size_t)(x) + (int)(size_t)y + (int)(size_t)s + (int)(size_t)r;
+          }
+          C
+          sed -i 's/^          //' t.c
+          x86_64-w64-mingw32-gcc -Os -ffunction-sections -fdata-sections -I ffinst/include t.c \
+            -L ffinst/lib -lavfilter -lavformat -lavcodec -lswscale -lswresample -lavutil \
+            -lbcrypt -lole32 -lws2_32 -lsecur32 -lm -static -Wl,--gc-sections -s -o t.exe
+          {
+            echo "### variant: ${{ matrix.variant }}"
+            echo '```'
+            ls -la ffinst/lib/*.a t.exe
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: blocknoise-player
-          path: out
+          name: ffmpeg-${{ matrix.variant }}
+          path: |
+            ffinst
+            t.exe
