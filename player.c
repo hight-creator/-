@@ -465,7 +465,7 @@ static void apply_gain_cmd(void)
     double g = muted ? 0.0 : vol_pct / 100.0;
     if (!agraph) return;
     snprintf(buf, sizeof(buf), "%.3f", g);
-    avfilter_graph_send_command(agraph, "vg", "volume", buf, resp, sizeof(resp), 0);
+    avfilter_graph_send_command(agraph, "volume@vg", "volume", buf, resp, sizeof(resp), 0);
     applied_gain = g;
 }
 
