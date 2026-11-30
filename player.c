@@ -169,7 +169,7 @@ static int wave_open(void)
 }
 
 /* デコード済みPCMを貯めるFIFO(waveOutのヘッダが空くのを待ってデコードを止めないため) */
-#define FIFO_BYTES (1 << 19)
+#define FIFO_BYTES (1 << 20)
 static unsigned char fifo[FIFO_BYTES];
 static int fifo_head = 0, fifo_cnt = 0;
 static CRITICAL_SECTION fcs, wcs;
@@ -485,14 +485,13 @@ static void vq_push(AVFrame *f, double pts)
 {
     DWORD t0 = GetTickCount();
     int n;
+    /* 通常は待たない(読み込み側で量を調整する)。上限に近いときだけ少し待つ */
     for (;;) {
         EnterCriticalSection(&vcs);
         n = vq_cnt;
         LeaveCriticalSection(&vcs);
-        if (n < VQ_SOFT || quit_flag || req_seq != done_seq) break;
-        /* 音声のたくわえが少ないときは待たず、音声パケットを読みに行く */
-        if (a_in_use && (!a_first_set || fifo_count() < AR_RATE * 2)) break;
-        if (!paused && GetTickCount() - t0 > 100) break;
+        if (n < VQN - 4 || quit_flag || req_seq != done_seq) break;
+        if (!paused && GetTickCount() - t0 > 300) break;
         Sleep(3);
     }
     EnterCriticalSection(&vcs);
@@ -646,6 +645,18 @@ static DWORD WINAPI decode_thread(LPVOID p)
         if (eof_flag) {
             Sleep(10);
             continue;
+        }
+        /* 映像・音声のどちらかが足りなければ読み進める。両方十分なときだけ休む */
+        {
+            int need_v, need_a;
+            EnterCriticalSection(&vcs);
+            need_v = (vq_cnt < VQ_SOFT);
+            LeaveCriticalSection(&vcs);
+            need_a = (a_in_use && (!a_first_set || fifo_count() < AR_RATE * 4 * 2));
+            if (!need_v && !need_a) {
+                Sleep(4);
+                continue;
+            }
         }
         r = av_read_frame(fmt, pkt);
         if (r < 0) {
