@@ -1210,6 +1210,7 @@ static void on_lbutton_down(int x, int y)
     if (in_r(&rVid, x, y)) {
         if (zoom_mode == 1) zoom_at(x, y, 1.5);
         else if (zoom_mode == 2) zoom_at(x, y, 1.0 / 1.5);
+        else do_play_toggle();      /* 拡大・縮小モードでなければ、クリックで再生/一時停止 */
     }
 }
 
@@ -1403,6 +1404,18 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_KEYDOWN:
         on_key(w);
         return 0;
+    case WM_COPYDATA: {
+        COPYDATASTRUCT *cd = (COPYDATASTRUCT *)l;
+        WCHAR p2[1024];
+        if (cd && cd->lpData && cd->cbData >= 2 && cd->cbData < sizeof(p2)) {
+            memcpy(p2, cd->lpData, cd->cbData);
+            p2[cd->cbData / 2 - 1] = 0;
+            open_media(p2);
+            if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+            SetForegroundWindow(h);
+        }
+        return TRUE;
+    }
     case WM_DROPFILES: {
         WCHAR p[1024];
         if (DragQueryFileW((HDROP)w, 0, p, 1024)) open_media(p);
@@ -1425,6 +1438,26 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
     LPWSTR *argv;
     (void)hp; (void)cmd;
 
+    /* すでに起動していたら、そのウィンドウに開くファイルを渡して終了(1つのウィンドウで再生) */
+    CreateMutexW(NULL, TRUE, L"BNTinyPlayerSingleInstance");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        HWND ex = FindWindowW(L"BNTinyPlayer", NULL);
+        LPWSTR *av = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (ex) {
+            if (av && argc >= 2) {
+                COPYDATASTRUCT cd;
+                cd.dwData = 1;
+                cd.cbData = (DWORD)((wcslen(av[1]) + 1) * sizeof(WCHAR));
+                cd.lpData = av[1];
+                SendMessageW(ex, WM_COPYDATA, 0, (LPARAM)&cd);
+            } else {
+                if (IsIconic(ex)) ShowWindow(ex, SW_RESTORE);
+                SetForegroundWindow(ex);
+            }
+        }
+        if (av) LocalFree(av);
+        return 0;
+    }
     QueryPerformanceFrequency(&qpf);
     InitializeCriticalSection(&vcs);
     InitializeCriticalSection(&fcs);
