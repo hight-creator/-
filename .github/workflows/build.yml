@@ -17,15 +17,42 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y mingw-w64 nasm yasm make binutils-mingw-w64-x86-64
+          sudo apt-get install -y mingw-w64 nasm yasm make binutils-mingw-w64-x86-64 meson ninja-build pkg-config
 
       - name: Get FFmpeg
         run: git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
 
+      # AV1(av01)のデコード用に dav1d を静的ビルドする
+      - name: Build dav1d (AV1 decoder)
+        run: |
+          git clone --depth 1 --branch 1.5.1 https://code.videolan.org/videolan/dav1d.git dav1d-src
+          cat > cross.txt <<'X'
+          [binaries]
+          c = 'x86_64-w64-mingw32-gcc'
+          ar = 'x86_64-w64-mingw32-ar'
+          strip = 'x86_64-w64-mingw32-strip'
+          windres = 'x86_64-w64-mingw32-windres'
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'x86_64'
+          cpu = 'x86_64'
+          endian = 'little'
+          X
+          sed -i 's/^          //' cross.txt
+          meson setup dav1d-build dav1d-src --cross-file cross.txt \
+            --prefix="$PWD/dav1dinst" --libdir=lib --buildtype=release \
+            -Ddefault_library=static -Denable_tools=false -Denable_tests=false -Denable_examples=false
+          ninja -C dav1d-build
+          ninja -C dav1d-build install
+          ls -la dav1dinst/lib dav1dinst/lib/pkgconfig
+
       - name: Configure FFmpeg (minimal)
         working-directory: ffmpeg-src
+        env:
+          PKG_CONFIG_PATH: ${{ github.workspace }}/dav1dinst/lib/pkgconfig
         run: |
           ./configure \
+            --pkg-config-flags=--static --enable-libdav1d \
             --prefix="$PWD/../ffinst" \
             --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
             --enable-static --disable-shared \
@@ -35,8 +62,8 @@ jobs:
             --enable-gpl --enable-small --enable-w32threads \
             --enable-avcodec --enable-avformat --enable-avfilter --enable-avutil \
             --enable-swscale --enable-swresample \
-            --enable-decoder=h264,hevc,aac,mp3float,vp9 \
-            --enable-parser=h264,hevc,aac,mpegaudio,vp9 \
+            --enable-decoder=h264,hevc,aac,mp3float,vp9,libdav1d \
+            --enable-parser=h264,hevc,aac,mpegaudio,vp9,av1 \
             --enable-demuxer=mov --enable-protocol=file \
             --enable-filter=buffer,buffersink,abuffer,abuffersink,scale,format,aformat,null,anull,transpose,hflip,vflip,volume,atempo,alimiter,aresample,deblock,vaguedenoiser,atadenoise
           tail -3 ffbuild/config.log || true
@@ -51,7 +78,7 @@ jobs:
         run: |
           mkdir -p out
           x86_64-w64-mingw32-gcc -O2 -mwindows -municode -I ffinst/include player.c \
-            -L ffinst/lib -lavfilter -lavformat -lavcodec -lswscale -lswresample -lavutil \
+            -L ffinst/lib -L dav1dinst/lib -lavfilter -lavformat -lavcodec -ldav1d -lswscale -lswresample -lavutil \
             -lwinmm -lgdi32 -luser32 -lshell32 -lbcrypt -lole32 -lm \
             -static -Wl,--gc-sections -s -o out/BlockNoiseTiny.exe
           ls -la out
