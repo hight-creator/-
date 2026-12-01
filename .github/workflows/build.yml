@@ -52,7 +52,7 @@ jobs:
           PKG_CONFIG_PATH: ${{ github.workspace }}/dav1dinst/lib/pkgconfig
         run: |
           ./configure \
-            --pkg-config-flags=--static --enable-libdav1d \
+            --pkg-config=pkg-config --pkg-config-flags=--static --enable-libdav1d \
             --prefix="$PWD/../ffinst" \
             --arch=x86_64 --target-os=mingw32 --cross-prefix=x86_64-w64-mingw32- \
             --enable-static --disable-shared \
