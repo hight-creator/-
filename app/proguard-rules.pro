@@ -1,3 +1,0 @@
--dontwarn java.awt.**
--dontwarn javax.imageio.**
--dontwarn com.google.zxing.client.j2se.**
