@@ -85,7 +85,10 @@ static int a_dev_ok = 0;
 static HWND hwnd;
 static int W = 960, H = 600;
 static int barvis = 1;
-static const int BH = 156;
+#define NBTN 16
+static const int BH_BASE = 92;
+static int as_vis = 0;      /* 音ズレ補正の段を表示するか */
+static int bar_h(void) { return BH_BASE + (as_vis ? 26 : 0); }
 static volatile double av_off = 0.0;   /* 映像を遅らせる量(秒)。正=音を早くする */
 static HDC mdc = NULL;
 static HBITMAP mbmp = NULL, mold = NULL;
@@ -117,12 +120,15 @@ static int repeat_mode = 0;   /* 0 OFF / 1 この動画を繰り返す / 2 自�
 static int open_media(const WCHAR *wpath);
 
 typedef struct { int x, y, w, h; } R;
-static R rVid, rSeek, rBtn[14], rSp[3], rSpS, rNrS, rAs[5], rRep;
+static R rVid, rSeek, rBtn[NBTN], rSp[3], rSpS, rNrS, rAs[5];
+static int btn_w[NBTN];
 
-static const WCHAR *btn_label[14] = {
+static const WCHAR *btn_label[NBTN] = {
     L"-30秒", L"-5秒", L"再生/停止", L"+5秒", L"+30秒", L"音量-", L"音量+",
-    L"ミュート", L"拡大", L"縮小", L"表示", L"回転", L"全画面", L"ノイズ除去"
+    L"ミュート", L"拡大", L"縮小", L"表示", L"回転", L"全画面", L"ノイズ除去",
+    L"リピート", L"音ズレ補正"
 };
+static const WCHAR *rep_label[3] = { L"リピート OFF", L"リピート 1本", L"リピート 自動" };
 static const WCHAR *sp_label[3] = { L"遅く", L"速く", L"等倍" };
 static const WCHAR *as_label[5] = { L"早く100", L"早く10", L"遅く10", L"遅く100", L"リセット" };
 static const double as_step[5] = { 0.100, 0.010, -0.010, -0.100, 0.0 };
@@ -942,25 +948,32 @@ static void ensure_dib(void)
 
 static void layout(void)
 {
-    int bar = barvis ? BH : 0;
-    int y0 = H - bar, i, bw, y2;
+    int bar = barvis ? bar_h() : 0;
+    int y0 = H - bar, i, y2, x, tot = 0;
     rVid.x = 0; rVid.y = 0; rVid.w = W; rVid.h = H - bar;
     if (rVid.h < 1) rVid.h = 1;
-    rSeek.x = 12; rSeek.y = y0 + 8; rSeek.w = W - 24; rSeek.h = 12;
-    bw = W / 14;
-    for (i = 0; i < 14; i++) {
-        rBtn[i].x = i * bw + 1; rBtn[i].y = y0 + 48; rBtn[i].w = bw - 2; rBtn[i].h = 36;
+    rSeek.x = 10; rSeek.y = y0 + 3; rSeek.w = W - 20; rSeek.h = 12;
+    /* ボタン幅は文字数に比例させる */
+    for (i = 0; i < NBTN; i++) {
+        int n = (int)wcslen(i == 14 ? rep_label[repeat_mode] : btn_label[i]);
+        btn_w[i] = n + 2;
+        tot += btn_w[i];
     }
-    y2 = y0 + 88;
+    x = 0;
+    for (i = 0; i < NBTN; i++) {
+        int w = (int)((double)W * btn_w[i] / tot);
+        rBtn[i].x = x + 1; rBtn[i].y = y0 + 36; rBtn[i].w = w - 2; rBtn[i].h = 26;
+        x += w;
+    }
+    y2 = y0 + 65;
     for (i = 0; i < 3; i++) {
-        rSp[i].x = 4 + i * 74; rSp[i].y = y2; rSp[i].w = 70; rSp[i].h = 32;
+        rSp[i].x = 4 + i * 56; rSp[i].y = y2; rSp[i].w = 52; rSp[i].h = 24;
     }
-    rSpS.x = 3 * 74 + 20; rSpS.y = y2 + 4; rSpS.w = W / 2 - rSpS.x - 20; rSpS.h = 24;
-    rNrS.x = W / 2 + 70; rNrS.y = y2 + 4; rNrS.w = W - rNrS.x - 24; rNrS.h = 24;
+    rSpS.x = 3 * 56 + 14; rSpS.y = y2 + 2; rSpS.w = W / 2 - rSpS.x - 16; rSpS.h = 20;
+    rNrS.x = W / 2 + 70; rNrS.y = y2 + 2; rNrS.w = W - rNrS.x - 20; rNrS.h = 20;
     for (i = 0; i < 5; i++) {
-        rAs[i].x = 110 + i * 84; rAs[i].y = y0 + 124; rAs[i].w = 80; rAs[i].h = 28;
+        rAs[i].x = 84 + i * 62; rAs[i].y = y0 + 92; rAs[i].w = 58; rAs[i].h = 22;
     }
-    rRep.w = 176; rRep.h = 28; rRep.y = y0 + 124; rRep.x = W - rRep.w - 12;
     if (rSpS.w < 20) rSpS.w = 20;
     if (rNrS.w < 20) rNrS.w = 20;
 }
@@ -1015,7 +1028,7 @@ static void fmt_time(WCHAR *b, int n, double t)
 
 static void draw_bar(void)
 {
-    int bar = barvis ? BH : 0, y0 = H - bar, i, x;
+    int bar = barvis ? bar_h() : 0, y0 = H - bar, i, x;
     WCHAR info[256], a[32], b[32];
     static const WCHAR *nrname[7] = { L"OFF", L"1", L"2", L"3", L"4", L"5", L"6" };
     double f;
@@ -1026,7 +1039,7 @@ static void draw_bar(void)
     f = seek_frac();
     fillr(rSeek.x, rSeek.y + 3, (int)(rSeek.w * f), 6, RGB(60, 140, 220));
     x = rSeek.x + (int)(rSeek.w * f);
-    fillr(x - 5, rSeek.y, 10, 12, RGB(245, 245, 245));
+    fillr(x - 4, rSeek.y, 8, 12, RGB(245, 245, 245));
     /* 情報 */
     fmt_time(a, 32, drag == 1 ? drag_pct * duration : get_clock());
     fmt_time(b, 32, duration);
@@ -1034,45 +1047,43 @@ static void draw_bar(void)
                a, b, vol_pct, muted ? L"(ミュート)" : L"", speeds[sp_idx], rot, zoom,
                nrname[(drag == 3 && nr_drag >= 0) ? nr_drag : nr_level]);
     SetTextColor(mdc, RGB(220, 220, 225));
-    textc(info, 12, y0 + 24, W - 24, 22, DT_LEFT);
+    textc(info, 10, y0 + 16, W - 20, 18, DT_LEFT);
     /* ボタン */
-    for (i = 0; i < 14; i++) {
+    for (i = 0; i < NBTN; i++) {
         int act = 0;
         if (i == 7) act = muted;
         if (i == 8) act = (zoom_mode == 1);
         if (i == 9) act = (zoom_mode == 2);
         if (i == 13) act = (nr_level > 0);
-        draw_button(&rBtn[i], btn_label[i], act);
+        if (i == 14) act = (repeat_mode != 0);
+        if (i == 15) act = as_vis;
+        draw_button(&rBtn[i], i == 14 ? rep_label[repeat_mode] : btn_label[i], act);
     }
     for (i = 0; i < 3; i++) draw_button(&rSp[i], sp_label[i], 0);
     /* 速度スライダー */
-    fillr(rSpS.x, rSpS.y + 9, rSpS.w, 6, RGB(80, 80, 90));
+    fillr(rSpS.x, rSpS.y + 7, rSpS.w, 6, RGB(80, 80, 90));
     x = rSpS.x + (int)((double)rSpS.w * sp_idx / 108.0);
-    fillr(x - 5, rSpS.y, 10, 24, RGB(245, 245, 245));
+    fillr(x - 4, rSpS.y, 8, rSpS.h, RGB(245, 245, 245));
     /* ノイズ除去スライダー */
     SetTextColor(mdc, RGB(200, 200, 205));
-    textc(L"ノイズ除去", rNrS.x - 70, rNrS.y, 68, 24, DT_RIGHT);
-    fillr(rNrS.x, rNrS.y + 9, rNrS.w, 6, RGB(80, 80, 90));
+    textc(L"ノイズ除去", rNrS.x - 70, rNrS.y, 68, rNrS.h, DT_RIGHT);
+    fillr(rNrS.x, rNrS.y + 7, rNrS.w, 6, RGB(80, 80, 90));
     for (i = 0; i < 7; i++)
-        fillr(rNrS.x + (int)((double)rNrS.w * i / 6.0) - 1, rNrS.y + 5, 2, 14, RGB(130, 130, 140));
+        fillr(rNrS.x + (int)((double)rNrS.w * i / 6.0) - 1, rNrS.y + 3, 2, 14, RGB(130, 130, 140));
     i = (drag == 3 && nr_drag >= 0) ? nr_drag : nr_level;
     x = rNrS.x + (int)((double)rNrS.w * i / 6.0);
-    fillr(x - 5, rNrS.y, 10, 24, RGB(245, 245, 245));
+    fillr(x - 4, rNrS.y, 8, rNrS.h, RGB(245, 245, 245));
     /* 音ズレ補正(映像の表示タイミングだけをずらす。音声・映像のデータは変えない) */
-    SetTextColor(mdc, RGB(200, 200, 205));
-    textc(L"音ズレ補正", 12, y0 + 124, 96, 28, DT_LEFT);
-    for (i = 0; i < 5; i++) draw_button(&rAs[i], as_label[i], 0);
-    {
-        static const WCHAR *rl[3] = { L"リピート: OFF", L"リピート: この動画", L"自動リピート: 次へ" };
-        draw_button(&rRep, rl[repeat_mode], repeat_mode != 0);
-    }
-    {
+    if (as_vis) {
         WCHAR t[96];
         int ms = (int)floor(av_off * 1000.0 + (av_off >= 0 ? 0.5 : -0.5));
+        SetTextColor(mdc, RGB(200, 200, 205));
+        textc(L"音ズレ補正", 8, y0 + 92, 76, 22, DT_LEFT);
+        for (i = 0; i < 5; i++) draw_button(&rAs[i], as_label[i], 0);
         if (ms == 0) _snwprintf(t, 96, L"補正なし");
         else _snwprintf(t, 96, L"音を%ls %dms", ms > 0 ? L"早く" : L"遅く", ms > 0 ? ms : -ms);
         SetTextColor(mdc, RGB(240, 220, 120));
-        textc(t, 110 + 5 * 84 + 8, y0 + 124, 240, 28, DT_LEFT);
+        textc(t, 84 + 5 * 62 + 6, y0 + 92, 240, 22, DT_LEFT);
     }
 }
 
@@ -1281,6 +1292,8 @@ static void do_action(int a)
         nr_level = (nr_level + 1) % 7;
         reseek_here();
         break;
+    case 14: repeat_mode = (repeat_mode + 1) % 3; dirty = 1; break;
+    case 15: as_vis = !as_vis; dirty = 1; break;
     }
 }
 
@@ -1317,11 +1330,11 @@ static void on_lbutton_down(int x, int y)
             dirty = 1;
             return;
         }
-        for (i = 0; i < 14; i++)
+        for (i = 0; i < NBTN; i++)
             if (in_r(&rBtn[i], x, y)) { do_action(i); return; }
-        if (in_r(&rRep, x, y)) { repeat_mode = (repeat_mode + 1) % 3; dirty = 1; return; }
-        for (i = 0; i < 5; i++)
-            if (in_r(&rAs[i], x, y)) { adjust_av(i); return; }
+        if (as_vis)
+            for (i = 0; i < 5; i++)
+                if (in_r(&rAs[i], x, y)) { adjust_av(i); return; }
         for (i = 0; i < 3; i++)
             if (in_r(&rSp[i], x, y)) {
                 if (i == 0) apply_speed(sp_idx - 1);
@@ -1425,7 +1438,7 @@ static void on_key(WPARAM k)
     case VK_OEM_4: apply_speed(sp_idx - 1); break;
     case VK_OEM_6: apply_speed(sp_idx + 1); break;
     case '0': apply_speed(99); break;
-    case 'L': repeat_mode = (repeat_mode + 1) % 3; dirty = 1; break;
+    case 'L': do_action(14); break;
     case 'Q': PostMessage(hwnd, WM_CLOSE, 0, 0); break;
     }
 }
@@ -1692,7 +1705,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cmd, int show)
                            WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
                            1024, 700, NULL, NULL, hi, NULL);
     DragAcceptFiles(hwnd, TRUE);
-    font = CreateFontW(-16, 0, 0, 0, FW_NORMAL, 0, 0, 0, SHIFTJIS_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Meiryo UI");
+    font = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, SHIFTJIS_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Meiryo UI");
     { RECT r; GetClientRect(hwnd, &r); W = r.right; H = r.bottom; }
     ShowWindow(hwnd, show);
     SetTimer(hwnd, 1, 8, NULL);
