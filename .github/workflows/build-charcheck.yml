@@ -12,6 +12,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Fetch engine source if this repo does not contain it
+        shell: bash
+        run: |
+          test -f src/charcheck.go
+          if [ ! -f src/main.go ]; then
+            echo "src/main.go not found, fetching upstream Ikemen GO"
+            up="$(mktemp -d)"
+            git clone --depth 1 https://github.com/ikemen-engine/Ikemen-GO.git "$up"
+            rm -rf "$up/.git" "$up/.github"
+            cp -r -n "$up"/. ./
+          fi
+          test -f src/main.go
+          test -f go.mod
+
       - name: Add character check hooks to main.go
         shell: bash
         run: |
