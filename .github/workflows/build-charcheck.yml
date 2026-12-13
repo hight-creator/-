@@ -52,6 +52,7 @@ jobs:
               "\t}\n")
           s = insert_after(s, "\tsys.luaLState = sys.init(int32(sys.gameWidth), int32(sys.gameHeight))\n",
               "\tif _, ok := sys.cmdFlags[\"-checkchild\"]; ok {\n"
+              "\t\tsys.window.Hide()\n"
               "\t\trunCharCheckChild()\n"
               "\t\thandleExit()\n"
               "\t\treturn\n"
@@ -104,10 +105,21 @@ jobs:
           go mod download
           ./build/build.sh Win64
 
+      - name: Build GUI
+        shell: bash
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          test -f tools/charcheck_gui/main.go
+          go build -ldflags "-H windowsgui -s -w" -o CharCheck_GUI.exe ./tools/charcheck_gui
+
       - name: Collect files
         shell: bash
         run: |
           mkdir -p out/lib
+          cp CharCheck_GUI.exe out/
           cp Ikemen_GO.exe out/Ikemen_GO_charcheck.exe
           cp -r lib/* out/lib/ 2>/dev/null || true
           ls -la out out/lib
