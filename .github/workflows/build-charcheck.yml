@@ -87,13 +87,8 @@ jobs:
             mingw-w64-ucrt-x86_64-tools
             mingw-w64-ucrt-x86_64-SDL2
             mingw-w64-ucrt-x86_64-libxmp
-
-      - name: Prepare Vulkan SDK
-        uses: humbletim/setup-vulkan-sdk@v1.2.1
-        with:
-          vulkan-query-version: 1.4.304.1
-          vulkan-components: Vulkan-Headers, Vulkan-Loader
-          vulkan-use-cache: true
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
 
       - name: Build (MSYS2)
         shell: 'msys2 {0}'
