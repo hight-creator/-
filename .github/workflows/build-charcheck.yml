@@ -1,0 +1,110 @@
+name: build-charcheck
+
+# Builds Ikemen_GO.exe (Windows) with the character check mode added.
+# Run it from the Actions tab ("Run workflow"), then download the artifact.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Add character check hooks to main.go
+        shell: bash
+        run: |
+          test -f src/charcheck.go
+          python3 - <<'PY'
+          import re, sys
+          p = "src/main.go"
+          s = open(p, encoding="utf-8").read()
+
+          def insert_after(s, anchor, text):
+              if s.count(anchor) != 1:
+                  sys.exit("anchor not found exactly once: " + repr(anchor))
+              return s.replace(anchor, anchor + text)
+
+          s = insert_after(s, "\tsys.cfg = *cfg\n",
+              "\tif _, ok := sys.cmdFlags[\"-checkchild\"]; ok {\n"
+              "\t\tsys.cfg.Video.Fullscreen = false\n"
+              "\t\tsys.cfg.Video.VSync = 0\n"
+              "\t}\n")
+          s = insert_after(s, "\tprocessCommandLine()\n",
+              "\tif _, ok := sys.cmdFlags[\"-checkchars\"]; ok {\n"
+              "\t\trunCharCheckParent()\n"
+              "\t\treturn\n"
+              "\t}\n")
+          s = insert_after(s, "\tsys.luaLState = sys.init(int32(sys.gameWidth), int32(sys.gameHeight))\n",
+              "\tif _, ok := sys.cmdFlags[\"-checkchild\"]; ok {\n"
+              "\t\trunCharCheckChild()\n"
+              "\t\thandleExit()\n"
+              "\t\treturn\n"
+              "\t}\n")
+          open(p, "w", encoding="utf-8").write(s)
+          print("hooks added")
+          PY
+          git diff --stat
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            **/go.sum
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            git
+            make
+            diffutils
+            mingw-w64-ucrt-x86_64-pkg-config
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-bzip2
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-tools
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-libxmp
+
+      - name: Prepare Vulkan SDK
+        uses: humbletim/setup-vulkan-sdk@v1.2.1
+        with:
+          vulkan-query-version: 1.4.304.1
+          vulkan-components: Vulkan-Headers, Vulkan-Loader
+          vulkan-use-cache: true
+
+      - name: Build (MSYS2)
+        shell: 'msys2 {0}'
+        env:
+          BUILD_FFMPEG: "yes"
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "1"
+          APP_VERSION: charcheck
+          APP_BUILDTIME: ${{ github.run_id }}
+        run: |
+          go env -w GO111MODULE=on
+          go mod download
+          ./build/build.sh Win64
+
+      - name: Collect files
+        shell: bash
+        run: |
+          mkdir -p out/lib
+          cp Ikemen_GO.exe out/Ikemen_GO_charcheck.exe
+          cp -r lib/* out/lib/ 2>/dev/null || true
+          ls -la out out/lib
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: charcheck-windows
+          path: out/
