@@ -40,23 +40,21 @@ jobs:
                   sys.exit("anchor not found exactly once: " + repr(anchor))
               return s.replace(anchor, anchor + text)
 
-          s = insert_after(s, "\tsys.cfg = *cfg\n",
-              "\tif _, ok := sys.cmdFlags[\"-checkchild\"]; ok {\n"
-              "\t\tsys.cfg.Video.Fullscreen = false\n"
-              "\t\tsys.cfg.Video.VSync = 0\n"
-              "\t}\n")
           s = insert_after(s, "\tprocessCommandLine()\n",
               "\tif _, ok := sys.cmdFlags[\"-checkchars\"]; ok {\n"
               "\t\trunCharCheckParent()\n"
               "\t\treturn\n"
               "\t}\n")
-          s = insert_after(s, "\tsys.luaLState = sys.init(int32(sys.gameWidth), int32(sys.gameHeight))\n",
+          # Worker: skip System.init (window, GPU, audio, Lua) and use the headless setup.
+          anchor = "\tsys.luaLState = sys.init(int32(sys.gameWidth), int32(sys.gameHeight))\n"
+          if s.count(anchor) != 1:
+              sys.exit("anchor not found exactly once: " + repr(anchor))
+          s = s.replace(anchor,
               "\tif _, ok := sys.cmdFlags[\"-checkchild\"]; ok {\n"
-              "\t\tsys.window.Hide()\n"
+              "\t\tccInitHeadless()\n"
               "\t\trunCharCheckChild()\n"
-              "\t\thandleExit()\n"
-              "\t\treturn\n"
-              "\t}\n")
+              "\t\tos.Exit(0)\n"
+              "\t}\n" + anchor)
           open(p, "w", encoding="utf-8").write(s)
           print("hooks added")
           PY
