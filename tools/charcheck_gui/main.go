@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -304,6 +305,11 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	}
 	r, _, _ := pDefWindowProc.Call(hwnd, m, wp, lp)
 	return r
+}
+
+func init() {
+	// A Win32 window must be created and pumped on the same OS thread.
+	runtime.LockOSThread()
 }
 
 func main() {
