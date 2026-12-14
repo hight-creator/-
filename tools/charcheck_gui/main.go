@@ -222,7 +222,8 @@ func start() {
 	os.Remove(filepath.Join(exeDir, "check_logs", "progress.txt"))
 	cmd := exec.Command(exe, "-checkchars", dir, "-checkquiet")
 	cmd.Dir = exeDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	// No HideWindow here: a hidden startup state can leave the game's OpenGL window without a proper context.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	if err := cmd.Start(); err != nil {
 		messageBox("起動に失敗しました。\r\n"+err.Error(), "エラー", 0x10)
 		return
@@ -333,7 +334,7 @@ func main() {
 	pRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
 
 	style := uintptr(wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox)
-	rc := rect{0, 0, 560, 230}
+	rc := rect{0, 0, 560, 300}
 	pAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), style, 0, 0)
 	hwndMain, _, _ = pCreateWindowEx.Call(0,
 		uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16("Ikemen GO キャラ読み込みチェッカー"))),
@@ -346,7 +347,7 @@ func main() {
 	hwndStart = makeChild("BUTTON", "チェック開始", wsTabStop, 12, 76, 130, 32, idStart)
 	hwndStop = makeChild("BUTTON", "中断", wsTabStop, 150, 76, 100, 32, idStop)
 	hwndLogs = makeChild("BUTTON", "ログフォルダを開く", wsTabStop, 258, 76, 150, 32, idLogs)
-	hwndStatus = makeChild("STATIC", "キャラフォルダを選んで「チェック開始」を押してください。", wsBorder, 12, 124, 536, 94, idStatus)
+	hwndStatus = makeChild("STATIC", "キャラフォルダを選んで「チェック開始」を押してください。", wsBorder, 12, 124, 536, 164, idStatus)
 	pEnableWindow.Call(hwndStop, 0)
 
 	if st, err := os.Stat(filepath.Join(exeDir, "chars")); err == nil && st.IsDir() {
