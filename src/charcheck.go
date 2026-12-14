@@ -26,12 +26,25 @@ type ccEntry struct {
 	def  string
 }
 
+var ccKindJa = map[string]string{
+	"panic": "落ちる(panic)",
+	"error": "読み込み/コンパイルエラー",
+	"crash": "プロセス異常終了",
+	"hang":  "無応答",
+}
+
 type ccResult struct {
 	kind int // 0 = ok, 1 = returned error, 2 = panic
 	msg  string
 }
 
 const ccBOM = "\xEF\xBB\xBF"
+
+// Result folders inside the output folder
+const (
+	ccDirCrash = "落ちる"
+	ccDirError = "読込エラー"
+)
 
 func ccFlag(key, def string) string {
 	if v, ok := sys.cmdFlags[key]; ok && v != "" && v != "true" {
@@ -137,15 +150,47 @@ func ccReadList(path string) []ccEntry {
 	return out
 }
 
+// Rough Japanese explanation of the usual causes. The engine's own message stays in the log as well.
+func ccHint(msg string) string {
+	l := strings.ToLower(msg)
+	type h struct{ key, text string }
+	for _, x := range []h{
+		{"nil pointer", "プログラム内部で存在しないデータを参照しました。キャラのファイルが壊れているか、想定外の内容です(ゲームが落ちる典型的な原因)。"},
+		{"index out of range", "配列の範囲外を参照しました。SFF/AIR/SNDなどのデータが壊れている可能性が高いです(ゲームが落ちる原因)。"},
+		{"out of memory", "メモリが足りません。巨大なファイルを読み込もうとした可能性があります。"},
+		{"panic:", "ゲームが落ちる致命的なエラー(panic)です。下の原文とスタックを確認してください。"},
+		{"unexpected token", "ステート(CNS/ZSS)の構文エラーです。指定された行付近の書き方を確認してください。"},
+		{"cannot find the file", "必要なファイルが見つかりません。DEFに書かれたファイル名と、実際のファイル名・場所が一致しているか確認してください。"},
+		{"no such file", "必要なファイルが見つかりません。DEFに書かれたファイル名と、実際のファイル名・場所が一致しているか確認してください。"},
+		{"not found", "必要なファイルまたは項目が見つかりません。"},
+		{"unexpected eof", "ファイルが途中で終わっています。ファイルが壊れているか、コピーが不完全です。"},
+		{"sff", "スプライト(SFF)ファイルの問題です。壊れているか、対応していない形式の可能性があります。"},
+		{"snd", "サウンド(SND)ファイルの問題です。"},
+		{".air", "アニメーション(AIR)ファイルの問題です。"},
+		{"cmd", "コマンド(CMD)ファイルの問題です。"},
+		{"cns", "ステート(CNS)ファイルの問題です。"},
+		{"invalid", "ファイルの内容が不正です。"},
+	} {
+		if strings.Contains(l, x.key) {
+			return x.text
+		}
+	}
+	return ""
+}
+
 func ccWriteLog(outDir, sub string, e ccEntry, title, body, engineOut string) {
 	dir := filepath.Join(outDir, sub)
 	os.MkdirAll(dir, 0755)
 	var sb strings.Builder
 	sb.WriteString(ccBOM)
-	fmt.Fprintf(&sb, "Character: %s\r\nDEF: %s\r\nType: %s\r\nTime: %s\r\n\r\n", e.name, e.def, title, time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&sb, "キャラ名: %s\r\nDEFファイル: %s\r\n種類: %s\r\n日時: %s\r\n\r\n", e.name, e.def, title, time.Now().Format("2006-01-02 15:04:05"))
+	if hint := ccHint(body); hint != "" {
+		sb.WriteString("原因の目安: " + hint + "\r\n\r\n")
+	}
+	sb.WriteString("--- 詳細(エンジンの原文) ---\r\n")
 	sb.WriteString(strings.ReplaceAll(body, "\n", "\r\n"))
 	if strings.TrimSpace(engineOut) != "" {
-		sb.WriteString("\r\n\r\n--- engine output ---\r\n")
+		sb.WriteString("\r\n\r\n--- エンジンの出力 ---\r\n")
 		sb.WriteString(strings.ReplaceAll(engineOut, "\n", "\r\n"))
 	}
 	os.WriteFile(filepath.Join(dir, e.name+".log"), []byte(sb.String()), 0644)
@@ -214,7 +259,7 @@ func runCharCheckParent() {
 	ccScan(root, root, 0, &entries, map[string]int{})
 	n := len(entries)
 	if n == 0 {
-		msg := "No characters found in: " + root
+		msg := "キャラが見つかりません: " + root
 		say(msg)
 		if !quiet {
 			ShowErrorDialog(msg)
@@ -230,19 +275,19 @@ func runCharCheckParent() {
 
 	csvPath := filepath.Join(outDir, "summary.csv")
 	if from == 0 {
-		os.WriteFile(csvPath, []byte(ccBOM+"result,name,def\r\n"), 0644)
+		os.WriteFile(csvPath, []byte(ccBOM+"結果,キャラ名,DEFファイル\r\n"), 0644)
 	}
 	addCsv := func(kind string, e ccEntry) {
 		f, err := os.OpenFile(csvPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 		if err == nil {
-			fmt.Fprintf(f, "%s,\"%s\",\"%s\"\r\n", kind, strings.ReplaceAll(e.name, "\"", "\"\""), strings.ReplaceAll(e.def, "\"", "\"\""))
+			fmt.Fprintf(f, "%s,\"%s\",\"%s\"\r\n", ccKindJa[kind], strings.ReplaceAll(e.name, "\"", "\"\""), strings.ReplaceAll(e.def, "\"", "\"\""))
 			f.Close()
 		}
 	}
 
 	exe, err := os.Executable()
 	if err != nil {
-		say("Cannot find own executable: " + err.Error())
+		say("実行ファイルの場所を取得できません: " + err.Error())
 		os.Exit(1)
 	}
 
@@ -270,7 +315,7 @@ func runCharCheckParent() {
 			cmd.Stderr = errFile
 		}
 		if err := cmd.Start(); err != nil {
-			say("Failed to start worker: " + err.Error())
+			say("検証用プロセスを起動できません: " + err.Error())
 			os.Exit(1)
 		}
 		waitCh := make(chan error, 1)
@@ -331,7 +376,7 @@ func runCharCheckParent() {
 				}
 				if lastEnd >= 0 && time.Since(lastReport) > 2*time.Second {
 					lastReport = time.Now()
-					say(fmt.Sprintf("%d / %d checked, panic %d, error %d, crash %d, hang %d (%s)",
+					say(fmt.Sprintf("チェック中: %d / %d 体\r\n落ちる(panic) %d / 読込エラー %d / 異常終了 %d / 無応答 %d\r\n経過時間 %s",
 						lastEnd+1, n, counts["panic"], counts["error"], counts["crash"], counts["hang"],
 						time.Since(start).Round(time.Second)))
 				}
@@ -356,7 +401,7 @@ func runCharCheckParent() {
 
 		// Worker died or hung
 		if cur < 0 {
-			msg := "Worker failed before checking any character.\n\n" + ccTail(stderrPath, 4000)
+			msg := "検証用プロセスが、1体もチェックできないまま終了しました。\r\n(エンジンの起動に失敗した可能性があります)\r\n\r\n" + ccTail(stderrPath, 4000)
 			say(msg)
 			if !quiet {
 				ShowErrorDialog(msg)
@@ -365,14 +410,14 @@ func runCharCheckParent() {
 		}
 		if cur > lastEnd && cur < n {
 			e := entries[cur]
-			title, kind := "process crashed", "crash"
-			reason := fmt.Sprintf("The worker process exited unexpectedly while loading this character.\nExit status: %v", exitErr)
+			title, kind := "プロセスが異常終了", "crash"
+			reason := fmt.Sprintf("このキャラの読み込み中に、検証用プロセスが突然終了しました(ゲームが落ちる原因になるキャラです)。\n終了状態: %v", exitErr)
 			if hung {
-				title, kind = "no response (hang)", "hang"
-				reason = fmt.Sprintf("The worker stopped responding for %d seconds and was killed.\n(for example a dialog waiting for input, or an endless loop)", int(timeout.Seconds()))
+				title, kind = "無応答(ハング)", "hang"
+				reason = fmt.Sprintf("検証用プロセスが %d 秒間応答しなかったため、強制終了しました。\n(無限ループや、入力待ちのダイアログなどが考えられます)", int(timeout.Seconds()))
 			}
 			engineOut := ccTail(scratchPath, 8000) + "\n" + ccTail(stderrPath, 4000)
-			ccWriteLog(outDir, "crash", e, title, reason, engineOut)
+			ccWriteLog(outDir, ccDirCrash, e, title, reason, engineOut)
 			counts[kind]++
 			addCsv(kind, e)
 			idx = cur + 1
@@ -383,11 +428,12 @@ func runCharCheckParent() {
 	}
 
 	failed := counts["panic"] + counts["error"] + counts["crash"] + counts["hang"]
-	summary := fmt.Sprintf("Done: %d characters checked in %s.\nFailed: %d (panic %d, load/compile error %d, process crash %d, hang %d)\nLogs: %s\\crash and %s\\error, list: %s",
-		n-from, time.Since(start).Round(time.Second), failed, counts["panic"], counts["error"], counts["crash"], counts["hang"], outDir, outDir, csvPath)
+	summary := fmt.Sprintf("チェック完了: %d 体を %s でチェックしました。\r\n問題あり: %d 体\r\n  落ちる(panic): %d\r\n  読み込み/コンパイルエラー: %d\r\n  プロセス異常終了: %d\r\n  無応答: %d\r\n\r\nログ: %s\\%s と %s\\%s\r\n一覧: %s",
+		n-from, time.Since(start).Round(time.Second), failed, counts["panic"], counts["error"], counts["crash"], counts["hang"],
+		outDir, ccDirCrash, outDir, ccDirError, csvPath)
 	say(summary)
 	if !quiet {
-		ShowInfoDialog(summary, "Ikemen GO char check")
+		ShowInfoDialog(summary, "Ikemen GO キャラチェック")
 	}
 	os.Exit(0)
 }
@@ -414,6 +460,11 @@ func ccCheckOne(def string) (res ccResult) {
 			res = ccResult{kind: 2, msg: fmt.Sprintf("panic: %v\n\n%s", r, debug.Stack())}
 		}
 	}()
+	for k, v := range sys.ffx {
+		if v != nil && v.isCharFX {
+			delete(sys.ffx, k)
+		}
+	}
 	sys.workingChar = nil
 	sys.workingState = nil
 	sys.chars[0] = nil
@@ -428,11 +479,11 @@ func ccCheckOne(def string) (res ccResult) {
 		p.stillLoading = false
 	}()
 	if err := p.load(def, gi); err != nil {
-		return ccResult{kind: 1, msg: "load error: " + err.Error()}
+		return ccResult{kind: 1, msg: "読み込みエラー: " + err.Error()}
 	}
 	states, err := newCharCompiler().Compile(p, def, gi)
 	if err != nil {
-		return ccResult{kind: 1, msg: "compile error: " + err.Error()}
+		return ccResult{kind: 1, msg: "コンパイルエラー: " + err.Error()}
 	}
 	gi.states = states
 	return ccResult{}
@@ -447,7 +498,7 @@ func ccCheckWithPump(def string) ccResult {
 	var taskPanic string
 	run := func(f func()) {
 		if pv, st := ccRunTask(f); pv != nil && taskPanic == "" {
-			taskPanic = fmt.Sprintf("panic in main-thread task: %v\n\n%s", pv, st)
+			taskPanic = fmt.Sprintf("panic(メインスレッド処理中): %v\n\n%s", pv, st)
 		}
 	}
 loop:
@@ -509,9 +560,9 @@ func runCharCheckChild() {
 		if res.kind != 0 {
 			engineOut := ccTail(scratchPath, 8000)
 			if res.kind == 2 {
-				ccWriteLog(outDir, "crash", e, "panic (would crash the game)", res.msg, engineOut)
+				ccWriteLog(outDir, ccDirCrash, e, "ゲームが落ちる致命的エラー(panic)", res.msg, engineOut)
 			} else {
-				ccWriteLog(outDir, "error", e, "load/compile error", res.msg, engineOut)
+				ccWriteLog(outDir, ccDirError, e, "読み込み/コンパイルエラー", res.msg, engineOut)
 			}
 		}
 		fmt.Fprintf(prog, "E %d %d\n", i, res.kind)
