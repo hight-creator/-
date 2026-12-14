@@ -81,4 +81,8 @@ func ccInitHeadless() {
 	CreatePalTexture(2048)
 	sys.whitePalTex = NewPaletteTexture()
 	sys.SpriteTextureAtlas.textureSize = 2048
+	sys.fightScreen.localcoord = [2]int32{320, 240}
+	// The real loader loads the common FX (data/gofx etc.) before every match. Without them the
+	// compiler does not know the GO prefix and the default characters fail to compile.
+	chk(loadCommonFightFx("", true))
 }
